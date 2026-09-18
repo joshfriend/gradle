@@ -19,6 +19,11 @@ package org.gradle.api.internal.artifacts.ivyservice.resolveengine.result;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import org.gradle.api.artifacts.ModuleVersionIdentifier;
+import org.gradle.api.artifacts.component.ComponentIdentifier;
+import org.gradle.api.internal.attributes.ImmutableAttributes;
+import org.gradle.api.internal.project.HoldsProjectState;
+import org.gradle.internal.component.external.model.ImmutableCapabilities;
 import org.gradle.internal.component.model.ComponentGraphResolveState;
 import org.gradle.internal.component.model.VariantGraphResolveState;
 import org.gradle.internal.service.scopes.Scope;
@@ -27,12 +32,39 @@ import org.gradle.internal.service.scopes.ServiceScope;
 /**
  * Stores references to graph elements (components and variants) that are
  * referenced in serialized resolution results.
+ * <p>
+ * While projects are alive, the live {@link ComponentGraphResolveState} and {@link VariantGraphResolveState}
+ * instances are stored directly, as this is cheap. When project state is discarded (for example after the
+ * configuration cache entry has been stored), the live references are replaced with snapshots of the data
+ * needed to deserialize resolution results. This releases the project model while keeping previously
+ * produced results readable, since build operation listeners may consume resolution results asynchronously,
+ * after the project state has been discarded.
  */
 @ServiceScope(Scope.BuildTree.class)
-public class ThisBuildTreeOnlyGraphElementStore {
+public class ThisBuildTreeOnlyGraphElementStore implements HoldsProjectState {
 
-    private final Long2ObjectMap<ComponentGraphResolveState> components = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
-    private final Long2ObjectMap<VariantGraphResolveState> variants = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
+    /**
+     * The subset of component state required to deserialize a component result.
+     */
+    public interface ComponentReference {
+        ComponentIdentifier getId();
+
+        ModuleVersionIdentifier getModuleVersionId();
+    }
+
+    /**
+     * The subset of variant state required to deserialize a variant result.
+     */
+    public interface VariantReference {
+        String getName();
+
+        ImmutableAttributes getAttributes();
+
+        ImmutableCapabilities getCapabilities();
+    }
+
+    private final Long2ObjectMap<ComponentReference> components = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
+    private final Long2ObjectMap<VariantReference> variants = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
 
     /**
      * Stores a reference to the given component if it does not already exist,
@@ -44,7 +76,7 @@ public class ThisBuildTreeOnlyGraphElementStore {
         }
 
         long instanceId = component.getInstanceId();
-        components.putIfAbsent(instanceId, component);
+        components.putIfAbsent(instanceId, new LiveComponentReference(component));
         return instanceId;
     }
 
@@ -54,12 +86,12 @@ public class ThisBuildTreeOnlyGraphElementStore {
      *
      * @throws IllegalStateException if no component with the given ID was stored.
      */
-    public ComponentGraphResolveState getComponent(long componentReferenceId) {
-        ComponentGraphResolveState componentGraphResolveState = components.get(componentReferenceId);
-        if (componentGraphResolveState == null) {
+    public ComponentReference getComponent(long componentReferenceId) {
+        ComponentReference component = components.get(componentReferenceId);
+        if (component == null) {
             throw new IllegalStateException("No component with id " + componentReferenceId + " found.");
         }
-        return componentGraphResolveState;
+        return component;
     }
 
     /**
@@ -68,7 +100,7 @@ public class ThisBuildTreeOnlyGraphElementStore {
      */
     public long storeVariantReference(VariantGraphResolveState variant) {
         long instanceId = variant.getInstanceId();
-        variants.putIfAbsent(instanceId, variant);
+        variants.putIfAbsent(instanceId, new LiveVariantReference(variant));
         return instanceId;
     }
 
@@ -78,12 +110,123 @@ public class ThisBuildTreeOnlyGraphElementStore {
      *
      * @throws IllegalStateException if no variant with the given ID was stored.
      */
-    public VariantGraphResolveState getVariant(long variantReferenceId) {
-        VariantGraphResolveState variantGraphResolveState = variants.get(variantReferenceId);
-        if (variantGraphResolveState == null) {
+    public VariantReference getVariant(long variantReferenceId) {
+        VariantReference variant = variants.get(variantReferenceId);
+        if (variant == null) {
             throw new IllegalStateException("No variant with id " + variantReferenceId + " found.");
         }
-        return variantGraphResolveState;
+        return variant;
     }
 
+    /**
+     * Replaces all live references with snapshots, releasing the referenced
+     * resolve state and, transitively, the project model it belongs to.
+     */
+    @Override
+    public void discardAll() {
+        components.replaceAll((id, component) -> SnapshotComponentReference.of(component));
+        variants.replaceAll((id, variant) -> SnapshotVariantReference.of(variant));
+    }
+
+    private static class LiveComponentReference implements ComponentReference {
+        private final ComponentGraphResolveState component;
+
+        LiveComponentReference(ComponentGraphResolveState component) {
+            this.component = component;
+        }
+
+        @Override
+        public ComponentIdentifier getId() {
+            return component.getId();
+        }
+
+        @Override
+        public ModuleVersionIdentifier getModuleVersionId() {
+            return component.getMetadata().getModuleVersionId();
+        }
+    }
+
+    private static class SnapshotComponentReference implements ComponentReference {
+        private final ComponentIdentifier id;
+        private final ModuleVersionIdentifier moduleVersionId;
+
+        static ComponentReference of(ComponentReference component) {
+            if (component instanceof SnapshotComponentReference) {
+                return component;
+            }
+            return new SnapshotComponentReference(component.getId(), component.getModuleVersionId());
+        }
+
+        private SnapshotComponentReference(ComponentIdentifier id, ModuleVersionIdentifier moduleVersionId) {
+            this.id = id;
+            this.moduleVersionId = moduleVersionId;
+        }
+
+        @Override
+        public ComponentIdentifier getId() {
+            return id;
+        }
+
+        @Override
+        public ModuleVersionIdentifier getModuleVersionId() {
+            return moduleVersionId;
+        }
+    }
+
+    private static class LiveVariantReference implements VariantReference {
+        private final VariantGraphResolveState variant;
+
+        LiveVariantReference(VariantGraphResolveState variant) {
+            this.variant = variant;
+        }
+
+        @Override
+        public String getName() {
+            return variant.getMetadata().getName();
+        }
+
+        @Override
+        public ImmutableAttributes getAttributes() {
+            return variant.getMetadata().getAttributes();
+        }
+
+        @Override
+        public ImmutableCapabilities getCapabilities() {
+            return variant.getMetadata().getCapabilities();
+        }
+    }
+
+    private static class SnapshotVariantReference implements VariantReference {
+        private final String name;
+        private final ImmutableAttributes attributes;
+        private final ImmutableCapabilities capabilities;
+
+        static VariantReference of(VariantReference variant) {
+            if (variant instanceof SnapshotVariantReference) {
+                return variant;
+            }
+            return new SnapshotVariantReference(variant.getName(), variant.getAttributes(), variant.getCapabilities());
+        }
+
+        private SnapshotVariantReference(String name, ImmutableAttributes attributes, ImmutableCapabilities capabilities) {
+            this.name = name;
+            this.attributes = attributes;
+            this.capabilities = capabilities;
+        }
+
+        @Override
+        public String getName() {
+            return name;
+        }
+
+        @Override
+        public ImmutableAttributes getAttributes() {
+            return attributes;
+        }
+
+        @Override
+        public ImmutableCapabilities getCapabilities() {
+            return capabilities;
+        }
+    }
 }

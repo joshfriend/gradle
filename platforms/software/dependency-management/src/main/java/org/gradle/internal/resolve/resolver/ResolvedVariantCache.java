@@ -18,6 +18,7 @@ package org.gradle.internal.resolve.resolver;
 
 import org.gradle.api.internal.artifacts.ivyservice.resolveengine.artifact.ResolvedVariant;
 import org.gradle.api.internal.attributes.immutable.artifact.ImmutableArtifactTypeRegistry;
+import org.gradle.api.internal.project.HoldsProjectState;
 import org.gradle.internal.component.model.VariantResolveMetadata;
 import org.gradle.internal.service.scopes.Scope;
 import org.gradle.internal.service.scopes.ServiceScope;
@@ -31,11 +32,19 @@ import java.util.function.Function;
  * Cache for {@link ResolvedVariant} instances.
  *
  * This cache contains ResolvedVariants for the entire build tree.
+ * <p>
+ * Resolved variants of project components reference the producing project's model, so
+ * the cache is cleared when project state is discarded.
  */
 @ServiceScope(Scope.BuildTree.class)
-public class ResolvedVariantCache  {
+public class ResolvedVariantCache implements HoldsProjectState {
 
     private final Map<CacheKey, ResolvedVariant> cache = new ConcurrentHashMap<>();
+
+    @Override
+    public void discardAll() {
+        cache.clear();
+    }
 
     /**
      * Get the resolved variant associated with the key, if present.

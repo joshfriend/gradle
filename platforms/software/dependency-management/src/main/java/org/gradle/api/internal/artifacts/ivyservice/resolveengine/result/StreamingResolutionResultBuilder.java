@@ -49,7 +49,6 @@ import org.gradle.internal.component.external.model.DefaultImmutableCapability;
 import org.gradle.internal.component.external.model.DefaultModuleComponentSelector;
 import org.gradle.internal.component.external.model.ImmutableCapabilities;
 import org.gradle.internal.component.model.ComponentGraphResolveState;
-import org.gradle.internal.component.model.VariantGraphResolveState;
 import org.gradle.internal.resolve.ModuleVersionResolveException;
 import org.gradle.internal.resolve.caching.DesugaringAttributeContainerSerializer;
 import org.gradle.internal.serialize.Decoder;
@@ -471,9 +470,9 @@ public class StreamingResolutionResultBuilder implements DependencyGraphVisitor 
                 moduleVersionId = moduleVersionIdSerializer.read(decoder);
             } else {
                 long instanceId = decoder.readSmallLong();
-                ComponentGraphResolveState component = graphElementStore.getComponent(instanceId);
+                ThisBuildTreeOnlyGraphElementStore.ComponentReference component = graphElementStore.getComponent(instanceId);
                 componentIdentifier = component.getId();
-                moduleVersionId = component.getMetadata().getModuleVersionId();
+                moduleVersionId = component.getModuleVersionId();
             }
 
             builder.addComponent(
@@ -503,10 +502,10 @@ public class StreamingResolutionResultBuilder implements DependencyGraphVisitor 
                 rawCapabilities = capabilitySerializer.read(decoder);
             } else {
                 long instanceId = decoder.readSmallLong();
-                VariantGraphResolveState variant = graphElementStore.getVariant(instanceId);
-                variantName = variant.getMetadata().getName();
-                attributes = attributeDesugaring.desugar(variant.getMetadata().getAttributes());
-                rawCapabilities = variant.getMetadata().getCapabilities();
+                ThisBuildTreeOnlyGraphElementStore.VariantReference variant = graphElementStore.getVariant(instanceId);
+                variantName = variant.getName();
+                attributes = attributeDesugaring.desugar(variant.getAttributes());
+                rawCapabilities = variant.getCapabilities();
 
                 if (decoder.readBoolean()) {
                     externalVariantId = decoder.readSmallLong();

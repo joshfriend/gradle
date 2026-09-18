@@ -52,10 +52,12 @@ class StreamingResolutionResultBuilderTest extends Specification {
         }
     }
 
+    def graphElementStore = new ThisBuildTreeOnlyGraphElementStore()
+
     def builder = new StreamingResolutionResultBuilder(
         new DummyBinaryStore(),
         new DummyStore(),
-        new ThisBuildTreeOnlyGraphElementStore(),
+        graphElementStore,
         new AttributeDesugaring(AttributeTestUtil.attributesFactory()),
         new CapabilitySelectorSerializer(),
         DependencyManagementTestUtil.componentSelectionDescriptorFactory(),
@@ -84,6 +86,26 @@ class StreamingResolutionResultBuilderTest extends Specification {
             components().selectionReason(rootComponent) == ComponentSelectionReasons.root()
         }
         printGraph(result.graphSource().get()) == """org:root:1.0
+"""
+    }
+
+    def "result can be read after project state is discarded"() {
+        def node1 = node(component("org", "dep1", "2.0"))
+        def root = rootNode("org", "root", "1.0")
+        root.outgoingEdges >> [dep(node1)]
+
+        builder.start(root)
+        builder.visitNode(root)
+        builder.visitNode(node1)
+        builder.finish(root)
+        def result = builder.getResolvedDependencyGraph([] as Set)
+
+        when:
+        graphElementStore.discardAll()
+
+        then:
+        printGraph(result.graphSource().get()) == """org:root:1.0
+  org:dep1:2.0
 """
     }
 
